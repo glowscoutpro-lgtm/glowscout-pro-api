@@ -14,6 +14,7 @@ import {
   normalizeFeedbackPayload,
   type StoredFeedback
 } from "./feedback.js";
+import { LEGAL_DISCLAIMER } from "./legal.js";
 import { suggestLocations } from "./locationSuggest.js";
 import { notifyFeedbackEmail } from "./notifyEmail.js";
 import { normalizeCategoryValue, normalizeServicesInput } from "./serviceLabels.js";
@@ -33,7 +34,7 @@ const surveySchema = z.object({
   category: z.preprocess(
     normalizeCategoryValue,
     z
-      .enum(["nails", "hair", "barber", "lashes", "brows", "skin", "waxing", "massage", "makeup", "wellness"])
+      .enum(["nails", "hair", "barber", "lashes", "brows", "skin", "waxing", "massage", "makeup", "wellness", "legal"])
       .default("nails")
   ),
   services: z.preprocess(
@@ -106,7 +107,11 @@ const surveySchema = z.object({
   locationPostalCode: z.string().min(3).max(10).optional(),
   locationLat: z.coerce.number().min(-90).max(90).optional(),
   locationLng: z.coerce.number().min(-180).max(180).optional(),
-  locationRadiusMiles: z.coerce.number().min(1).max(50).optional()
+  locationRadiusMiles: z.coerce.number().min(1).max(50).optional(),
+  // Legal vertical only. Free-form practice/expertise area and optional exact
+  // firm/attorney name for direct lookups.
+  practiceArea: z.string().min(1).max(120).optional(),
+  firmName: z.string().min(1).max(160).optional()
 });
 
 app.get("/health", (_req, res) => {
@@ -126,14 +131,19 @@ app.post("/api/pros/search", async (req, res) => {
 
   try {
     const result = apiKey ? await searchGooglePlaces(survey, apiKey) : getDemoPros(survey);
+    const isLegal = survey.category === "legal";
+    const isExactFirmLookup = isLegal && Boolean(survey.firmName?.trim());
     res.json({
       mode: apiKey ? "live" : "demo",
       criteria: {
-        minimumRating: 4.5,
-        minimumReviewCount: 10,
+        // Exact-firm legal lookups intentionally bypass the rating/review
+        // threshold so a named firm is not hidden.
+        minimumRating: isExactFirmLookup ? null : 4.5,
+        minimumReviewCount: isExactFirmLookup ? null : 10,
         category: survey.category,
         maxDistanceMiles: survey.locationRadiusMiles ?? survey.maxDistanceMiles
       },
+      ...(isLegal ? { legalDisclaimer: LEGAL_DISCLAIMER } : {}),
       resolvedLocation: result.debug.resolvedLocation,
       searchCenter: result.debug.searchCenter,
       pros: result.pros

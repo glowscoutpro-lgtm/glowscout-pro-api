@@ -1,4 +1,5 @@
 import { estimateCosts } from "./pricing.js";
+import { buildLegalSafetyMeta, computePracticeMatch, parsePracticeAreas } from "./legal.js";
 import type {
   LicenseVerification,
   ProResult,
@@ -87,7 +88,8 @@ const CATEGORY_TERMS: Record<ServiceCategory, string> = {
   waxing: "waxing salon",
   massage: "massage therapist",
   makeup: "makeup artist",
-  wellness: "wellness spa"
+  wellness: "wellness spa",
+  legal: "law firm attorney lawyer"
 };
 
 const SERVICE_TERMS: Record<ServiceSlug, string> = {
@@ -142,7 +144,30 @@ export type SearchResult = {
   debug: SearchDebug;
 };
 
+function isLegalSurvey(survey: SurveyPayload): boolean {
+  return survey.category === "legal";
+}
+
+function isExactFirmLookup(survey: SurveyPayload): boolean {
+  return isLegalSurvey(survey) && Boolean(survey.firmName && survey.firmName.trim().length > 0);
+}
+
+function buildLegalQuery(survey: SurveyPayload): string {
+  const categoryTerm = CATEGORY_TERMS.legal;
+  const firmTerm = survey.firmName?.trim();
+  const practiceTerm = survey.practiceArea?.trim();
+  // Exact-firm lookups anchor on the firm name so the specific firm surfaces
+  // even if it has few/no reviews. General searches lead with practice area.
+  if (firmTerm) {
+    return [firmTerm, practiceTerm, "law firm attorney"].filter(Boolean).join(" ");
+  }
+  return [practiceTerm, categoryTerm].filter(Boolean).join(" ");
+}
+
 function buildServiceQuery(survey: SurveyPayload): string {
+  if (isLegalSurvey(survey)) {
+    return buildLegalQuery(survey);
+  }
   const categoryTerm = CATEGORY_TERMS[survey.category] ?? CATEGORY_TERMS.nails;
   const selectedTerms = survey.services.map((service) => SERVICE_TERMS[service]).filter(Boolean);
   const licensedTerm = survey.preferences?.includes("Licensed pro") ? "licensed" : "";
@@ -346,14 +371,21 @@ export type PlacesCircle = { latitude: number; longitude: number; radiusMeters: 
 
 export function buildPlacesTextSearchBody(
   textQuery: string,
-  locationBias?: PlacesCircle
+  locationBias?: PlacesCircle,
+  options?: { minRating?: number | null }
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     textQuery,
-    minRating: MIN_RATING,
     maxResultCount: 20,
     includePureServiceAreaBusinesses: true
   };
+
+  // minRating defaults to the quality threshold. Pass null to omit it (used
+  // for exact-firm lookups, where a low/no-rating firm must still surface).
+  const minRating = options && "minRating" in options ? options.minRating : MIN_RATING;
+  if (typeof minRating === "number") {
+    body.minRating = minRating;
+  }
 
   // Places Text Search v1 supports `locationBias.circle` but does NOT support
   // `locationRestriction.circle` — locationRestriction only accepts `rectangle`.
@@ -376,9 +408,10 @@ export function buildPlacesTextSearchBody(
 async function callPlacesTextSearch(
   apiKey: string,
   textQuery: string,
-  locationBias?: PlacesCircle
+  locationBias?: PlacesCircle,
+  options?: { minRating?: number | null }
 ): Promise<GooglePlace[]> {
-  const body = buildPlacesTextSearchBody(textQuery, locationBias);
+  const body = buildPlacesTextSearchBody(textQuery, locationBias, options);
 
   const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
     method: "POST",
@@ -413,10 +446,22 @@ async function callPlacesTextSearch(
   return data.places ?? [];
 }
 
+function buildLegalMetaForPlace(place: GooglePlace, practiceAreas: string[]) {
+  const haystack = [place.displayName?.text, place.formattedAddress].filter(Boolean).join(" ");
+  return buildLegalSafetyMeta({
+    googleListingFound: true,
+    practiceMatch: computePracticeMatch(haystack, practiceAreas),
+    practiceAreasRequested: practiceAreas,
+    topRated: passesQualityFilters(place)
+  });
+}
+
 function mapPlaceToProResult(place: GooglePlace, survey: SurveyPayload, distanceMiles?: number): ProResult {
-  return {
+  const legal = isLegalSurvey(survey);
+  const fallbackName = legal ? "Unnamed law firm" : "Unnamed beauty pro";
+  const result: ProResult = {
     id: place.id ?? crypto.randomUUID(),
-    name: place.displayName?.text ?? "Unnamed beauty pro",
+    name: place.displayName?.text ?? fallbackName,
     address: place.formattedAddress ?? "Address unavailable",
     rating: place.rating ?? 0,
     reviewCount: place.userRatingCount ?? 0,
@@ -438,6 +483,12 @@ function mapPlaceToProResult(place: GooglePlace, survey: SurveyPayload, distance
     licenseVerification: defaultLicenseVerification(survey),
     score: calculateScore(place)
   };
+
+  if (legal) {
+    result.legal = buildLegalMetaForPlace(place, parsePracticeAreas(survey.practiceArea));
+  }
+
+  return result;
 }
 
 function passesQualityFilters(place: GooglePlace): boolean {
@@ -660,10 +711,16 @@ export async function searchGooglePlaces(survey: SurveyPayload, apiKey: string):
 
   const textQueryWithLocation = formatQueryWithCenter(baseQuery, center, survey.location);
 
+  // Exact-firm legal lookups must surface the named firm even if it has a low
+  // rating or few/no reviews — omit Google's minRating filter and skip the
+  // local quality threshold for these requests only.
+  const exactFirm = isExactFirmLookup(survey);
+
   const places = await callPlacesTextSearch(
     apiKey,
     textQueryWithLocation,
-    { latitude: center.lat, longitude: center.lng, radiusMeters }
+    { latitude: center.lat, longitude: center.lng, radiusMeters },
+    exactFirm ? { minRating: null } : undefined
   );
 
   const treatAsPostal = center.isPostalQuery || isPostalQuery(survey.location);
@@ -671,7 +728,7 @@ export async function searchGooglePlaces(survey: SurveyPayload, apiKey: string):
   type Annotated = { place: GooglePlace; distance: number };
   const annotated: Annotated[] = [];
   for (const place of places) {
-    if (!passesQualityFilters(place)) continue;
+    if (!exactFirm && !passesQualityFilters(place)) continue;
     const lat = place.location?.latitude;
     const lng = place.location?.longitude;
     if (typeof lat !== "number" || typeof lng !== "number") continue;

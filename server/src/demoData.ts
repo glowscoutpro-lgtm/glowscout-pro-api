@@ -1,4 +1,5 @@
 import { estimateCosts } from "./pricing.js";
+import { buildLegalSafetyMeta, computePracticeMatch, parsePracticeAreas } from "./legal.js";
 import type {
   LicenseVerification,
   LicenseVerificationStatus,
@@ -74,6 +75,8 @@ type DemoTemplate = {
   priceLevel: string;
   quote: string;
   licenseStatus?: LicenseVerificationStatus;
+  // Legal vertical demo only: practice areas the demo firm advertises.
+  practiceAreas?: string[];
 };
 
 const DEFAULT_SERVICES_BY_CATEGORY: Record<ServiceCategory, ServiceSlug[]> = {
@@ -86,7 +89,9 @@ const DEFAULT_SERVICES_BY_CATEGORY: Record<ServiceCategory, ServiceSlug[]> = {
   waxing: ["brazilian-wax"],
   massage: ["swedish-massage"],
   makeup: ["event-makeup"],
-  wellness: ["body-sculpting"]
+  wellness: ["body-sculpting"],
+  // Legal searches use the free-form practiceArea field, not beauty services.
+  legal: []
 };
 
 const DEMO_PROS_BY_CATEGORY: Record<ServiceCategory, DemoTemplate[]> = {
@@ -338,6 +343,44 @@ const DEMO_PROS_BY_CATEGORY: Record<ServiceCategory, DemoTemplate[]> = {
       priceLevel: "PRICE_LEVEL_MODERATE",
       quote: "Popular for sauna sessions, holistic facials, and relaxing treatments."
     }
+  ],
+  legal: [
+    {
+      id: "demo-legal-howard",
+      name: "The Howard Law Firm LLC",
+      rating: 5.0,
+      reviewCount: 32,
+      score: 97,
+      priceLevel: "PRICE_LEVEL_MODERATE",
+      quote:
+        "Demo listing for the legal beta. Reviewers mention medical malpractice, personal injury, construction litigation, and insurance matters.",
+      practiceAreas: [
+        "medical malpractice",
+        "personal injury",
+        "construction litigation",
+        "insurance matters"
+      ]
+    },
+    {
+      id: "demo-legal-2",
+      name: "Lakeside Injury & Malpractice Group",
+      rating: 4.8,
+      reviewCount: 64,
+      score: 93,
+      priceLevel: "PRICE_LEVEL_MODERATE",
+      quote: "Demo listing. Reviewers highlight personal injury and medical malpractice case experience.",
+      practiceAreas: ["personal injury", "medical malpractice"]
+    },
+    {
+      id: "demo-legal-3",
+      name: "North Shore Trial Attorneys",
+      rating: 4.6,
+      reviewCount: 21,
+      score: 87,
+      priceLevel: "PRICE_LEVEL_MODERATE",
+      quote: "Demo listing. Reviewers mention construction litigation and insurance disputes.",
+      practiceAreas: ["construction litigation", "insurance matters"]
+    }
   ]
 };
 
@@ -371,7 +414,8 @@ function licenseTypeForCategory(category: ServiceCategory): string {
     waxing: "Esthetician / Cosmetologist",
     massage: "Massage Therapist",
     makeup: "Makeup Artist",
-    wellness: "Wellness Professional"
+    wellness: "Wellness Professional",
+    legal: "Attorney (Bar Licensed)"
   };
 
   return licenseTypes[category];
@@ -448,7 +492,7 @@ function buildLicenseVerification(
 }
 
 function toPro(template: DemoTemplate, survey: SurveyPayload, services: ServiceSlug[], index: number): ProResult {
-  return {
+  const result: ProResult = {
     id: template.id,
     name: template.name,
     address: `${survey.location || "Your city"} · ${1.8 + index * 1.3} mi · Demo listing`,
@@ -473,6 +517,23 @@ function toPro(template: DemoTemplate, survey: SurveyPayload, services: ServiceS
     licenseVerification: buildLicenseVerification(template.licenseStatus, survey.category, survey.location),
     score: template.score
   };
+
+  if (survey.category === "legal") {
+    const requested = parsePracticeAreas(survey.practiceArea);
+    const advertised = template.practiceAreas ?? [];
+    const practiceMatch =
+      requested.length === 0
+        ? advertised.length > 0
+        : computePracticeMatch(advertised.join(" "), requested);
+    result.legal = buildLegalSafetyMeta({
+      googleListingFound: true,
+      practiceMatch,
+      practiceAreasRequested: requested,
+      topRated: template.rating >= 4.5 && template.reviewCount >= 10
+    });
+  }
+
+  return result;
 }
 
 function resolveDemoLocation(
