@@ -184,7 +184,18 @@ const CATEGORY_LABEL_TO_SLUG: Record<string, ServiceCategory> = {
   "spa": "wellness",
   "holistic": "wellness",
   "sauna": "wellness",
-  "reiki": "wellness"
+  "reiki": "wellness",
+  // Legal
+  "legal": "legal",
+  "law": "legal",
+  "lawyer": "legal",
+  "lawyers": "legal",
+  "attorney": "legal",
+  "attorneys": "legal",
+  "law firm": "legal",
+  "law firms": "legal",
+  "legal services": "legal",
+  "legal beta": "legal"
 };
 
 // Normalize a category value: pass valid slugs through unchanged, map known

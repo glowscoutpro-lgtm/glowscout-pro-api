@@ -8,7 +8,8 @@ export type ServiceCategory =
   | "waxing"
   | "massage"
   | "makeup"
-  | "wellness";
+  | "wellness"
+  | "legal";
 
 export type ServiceSlug =
   | "russian-manicure"
@@ -70,6 +71,46 @@ export type SurveyPayload = {
   locationLat?: number;
   locationLng?: number;
   locationRadiusMiles?: number;
+  // Legal vertical only. Free-form practice/expertise area (e.g. "medical
+  // malpractice") used to bias the Google query and compute practice_match.
+  practiceArea?: string;
+  // Legal vertical only. When set, treat the search as an exact-firm lookup:
+  // query Google for this specific firm/attorney name and relax the
+  // rating/review threshold so a relevant firm is not hidden.
+  firmName?: string;
+};
+
+// Legal beta safety/status fields. Deliberately conservative: GlowScout does
+// not verify ARDC discipline or malpractice insurance for MVP, so those
+// statuses stay at "check_needed"/"pending" until authoritative data exists.
+export type ArdcStatus = "check_needed" | "public_discipline_found" | "no_public_discipline";
+export type MalpracticeInsuranceStatus = "pending" | "verified" | "not_available";
+export type ClaimedProfileStatus = "unclaimed" | "claim_supported" | "claimed";
+
+export type LegalSafetyMeta = {
+  // The listing was returned by Google Places for this location/practice query.
+  google_listing_found: boolean;
+  // The requested practice area appears in the firm's Google listing text.
+  // This is a heuristic name match, NOT a credential/expertise verification.
+  practice_match: boolean;
+  practice_areas_requested: string[];
+  // Always "check_needed" for MVP — no authoritative ARDC API is wired up.
+  ardc_status: ArdcStatus;
+  // Manual link to the official ARDC lawyer search (no scraping/CAPTCHA flow).
+  ardc_lookup_url: string;
+  ardc_detail: string;
+  // Always "pending" for MVP — malpractice insurance is not verified.
+  malpractice_insurance_status: MalpracticeInsuranceStatus;
+  // Reflects claim infrastructure availability. No claim backend exists yet.
+  claimed_profile: ClaimedProfileStatus;
+  // True only when Google rating/review thresholds are met.
+  top_rated: boolean;
+};
+
+export type LegalDisclaimer = {
+  notLegalAdvice: string;
+  ardc: string;
+  malpracticeInsurance: string;
 };
 
 export type ServiceEstimate = {
@@ -121,6 +162,8 @@ export type ProResult = {
   reviews: ReviewExcerpt[];
   licenseVerification: LicenseVerification;
   score: number;
+  // Present only for legal-vertical results.
+  legal?: LegalSafetyMeta;
 };
 
 export type ResolvedLocation = {
